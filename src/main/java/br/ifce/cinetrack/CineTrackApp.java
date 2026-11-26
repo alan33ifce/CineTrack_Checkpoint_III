@@ -6,29 +6,28 @@ import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
-import java.sql.*;
+import java.sql.SQLException;
 
-/** Aplicação desktop simples para o banco CineTrack. */
+/** Aplicação desktop para o banco CineTrack. */
 public class CineTrackApp extends JFrame {
-    private final Connection conn;
+    private final CineTrackRepositorio repositorio;
     private final JComboBox<Item> comboGeneros = new JComboBox<>();
     private final JComboBox<Item> comboFilmes = new JComboBox<>();
     private final JComboBox<Item> comboUsuarios = new JComboBox<>();
     private final JTable tabelaGeneros = novaTabela("ID", "Gênero");
     private final JTable tabelaUsuarios = novaTabela("ID", "Usuário");
     private final JTable tabelaFilmes = novaTabela("ID", "Título", "Ano", "Gênero");
-    private final JTable tabelaAvaliacoes = novaTabela("Usuário", "Filme", "Nota", "Comentário");
+    private final JTable tabelaAvaliacoes = novaTabela("ID", "Usuário", "Filme", "Nota", "Comentário");
 
-    private static class Item {
-        final int id;
-        final String nome;
-        Item(int id, String nome) { this.id = id; this.nome = nome; }
-        @Override public String toString() { return nome; }
-    }
+    // O texto digitado em cada campo será usado na consulta SQL.
+    private final JTextField buscaGeneros = new JTextField(22);
+    private final JTextField buscaUsuarios = new JTextField(22);
+    private final JTextField buscaFilmes = new JTextField(22);
+    private final JTextField buscaAvaliacoes = new JTextField(22);
 
-    private CineTrackApp(Connection conn) {
+    public CineTrackApp(CineTrackRepositorio repositorio) {
         super("CineTrack | Avaliação de Filmes");
-        this.conn = conn;
+        this.repositorio = repositorio;
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
         setSize(930, 600);
         setMinimumSize(new Dimension(760, 500));
@@ -45,7 +44,7 @@ public class CineTrackApp extends JFrame {
 
         addWindowListener(new WindowAdapter() {
             @Override public void windowClosed(WindowEvent e) {
-                try { conn.close(); } catch (SQLException ignored) { }
+                try { repositorio.fechar(); } catch (SQLException ignored) { }
             }
         });
         atualizarTudo();
@@ -65,7 +64,8 @@ public class CineTrackApp extends JFrame {
         return painel;
     }
 
-    private JPanel baseAba(String titulo, String descricao, JPanel form, JTable tabela) {
+    private JPanel baseAba(String titulo, String descricao, JPanel form, JTable tabela,
+                           String tabelaBanco, JTextField campoBusca) {
         JPanel raiz = new JPanel(new BorderLayout(12, 12));
         raiz.setBorder(new EmptyBorder(18, 20, 20, 20));
 
@@ -83,15 +83,50 @@ public class CineTrackApp extends JFrame {
         raiz.add(topo, BorderLayout.NORTH);
 
         JPanel centro = new JPanel(new BorderLayout(8, 8));
-        centro.add(form, BorderLayout.NORTH);
+
+        // A pesquisa é opcional: texto vazio mostra todos os registros.
+        JPanel busca = new JPanel(new FlowLayout(FlowLayout.LEFT, 9, 5));
+        busca.add(new JLabel("Pesquisar"));
+        busca.add(campoBusca);
+        JButton pesquisar = new JButton("Buscar");
+        pesquisar.addActionListener(e -> atualizarTudo());
+        campoBusca.addActionListener(e -> atualizarTudo());
+        busca.add(pesquisar);
+        JButton limpar = new JButton("Limpar busca");
+        limpar.addActionListener(e -> {
+            campoBusca.setText("");
+            atualizarTudo();
+        });
+        busca.add(limpar);
+
+        JPanel campos = new JPanel();
+        campos.setLayout(new BoxLayout(campos, BoxLayout.Y_AXIS));
+        form.setAlignmentX(Component.LEFT_ALIGNMENT);
+        busca.setAlignmentX(Component.LEFT_ALIGNMENT);
+        campos.add(form);
+        campos.add(busca);
+        centro.add(campos, BorderLayout.NORTH);
         JScrollPane scroll = new JScrollPane(tabela);
         centro.add(scroll, BorderLayout.CENTER);
         raiz.add(centro, BorderLayout.CENTER);
 
+        JButton editar = new JButton("Editar selecionado");
+        editar.setToolTipText("Selecione uma linha da tabela para alterar os dados");
+        editar.addActionListener(e -> editarSelecionado(tabela, tabelaBanco));
+
+        JButton excluir = new JButton("Excluir selecionado");
+        excluir.setForeground(new Color(155, 38, 38));
+        excluir.setToolTipText("Selecione uma linha da tabela e clique para excluir");
+        excluir.addActionListener(e -> excluirSelecionado(tabela, tabelaBanco));
+
         JButton atualizar = new JButton("Atualizar dados");
         atualizar.addActionListener(e -> atualizarTudo());
-        JPanel rodape = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-        rodape.add(atualizar);
+        JPanel rodape = new JPanel(new BorderLayout());
+        JPanel acoes = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        acoes.add(editar);
+        acoes.add(excluir);
+        rodape.add(acoes, BorderLayout.WEST);
+        rodape.add(atualizar, BorderLayout.EAST);
         raiz.add(rodape, BorderLayout.SOUTH);
         return raiz;
     }
@@ -101,11 +136,11 @@ public class CineTrackApp extends JFrame {
         JButton adicionar = new JButton("Cadastrar gênero");
         adicionar.addActionListener(e -> {
             if (nome.getText().trim().isEmpty()) { aviso("Informe o nome do gênero."); return; }
-            inserir("INSERT INTO generos (nome) VALUES (?)", nome.getText().trim());
+            inserir(() -> repositorio.cadastrarGenero(nome.getText().trim()));
             nome.setText("");
         });
         JPanel form = linha("Nome", nome, adicionar);
-        return baseAba("Gêneros", "Ex.: Ação, Drama e Ficção Científica", form, tabelaGeneros);
+        return baseAba("Gêneros", "Ex.: Ação, Drama e Ficção Científica", form, tabelaGeneros, "generos", buscaGeneros);
     }
 
     private JPanel abaUsuarios() {
@@ -113,11 +148,11 @@ public class CineTrackApp extends JFrame {
         JButton adicionar = new JButton("Cadastrar usuário");
         adicionar.addActionListener(e -> {
             if (nome.getText().trim().isEmpty()) { aviso("Informe o nome do usuário."); return; }
-            inserir("INSERT INTO usuarios (nome) VALUES (?)", nome.getText().trim());
+            inserir(() -> repositorio.cadastrarUsuario(nome.getText().trim()));
             nome.setText("");
         });
         JPanel form = linha("Nome", nome, adicionar);
-        return baseAba("Usuários", "Usuários que podem avaliar os filmes", form, tabelaUsuarios);
+        return baseAba("Usuários", "Usuários que podem avaliar os filmes", form, tabelaUsuarios, "usuarios", buscaUsuarios);
     }
 
     private JPanel abaFilmes() {
@@ -128,8 +163,7 @@ public class CineTrackApp extends JFrame {
             if (titulo.getText().trim().isEmpty()) { aviso("Informe o título do filme."); return; }
             Item genero = (Item) comboGeneros.getSelectedItem();
             if (genero == null) { aviso("Cadastre um gênero primeiro."); return; }
-            inserir("INSERT INTO filmes (titulo, ano, id_genero) VALUES (?, ?, ?)",
-                    titulo.getText().trim(), ano.getValue(), genero.id);
+            inserir(() -> repositorio.cadastrarFilme(titulo.getText().trim(), (Integer) ano.getValue(), genero.id));
             titulo.setText("");
         });
         JPanel form = new JPanel(new FlowLayout(FlowLayout.LEFT, 9, 7));
@@ -137,7 +171,7 @@ public class CineTrackApp extends JFrame {
         form.add(new JLabel("Ano")); form.add(ano);
         form.add(new JLabel("Gênero")); form.add(comboGeneros);
         form.add(adicionar);
-        return baseAba("Filmes", "Um gênero principal por filme, conforme o modelo do Checkpoint II", form, tabelaFilmes);
+        return baseAba("Filmes", "Um gênero principal por filme, conforme o modelo do Checkpoint II", form, tabelaFilmes, "filmes", buscaFilmes);
     }
 
     private JPanel abaAvaliacoes() {
@@ -151,8 +185,8 @@ public class CineTrackApp extends JFrame {
                 aviso("Cadastre pelo menos um usuário e um filme antes de avaliar.");
                 return;
             }
-            inserir("INSERT INTO avaliacoes (nota, comentario, id_usuario, id_filme) VALUES (?, ?, ?, ?)",
-                    nota.getValue(), comentario.getText().trim(), usuario.id, filme.id);
+            inserir(() -> repositorio.cadastrarAvaliacao(
+                    (Double) nota.getValue(), comentario.getText().trim(), usuario.id, filme.id));
             comentario.setText("");
         });
         JPanel form = new JPanel(new FlowLayout(FlowLayout.LEFT, 9, 7));
@@ -161,7 +195,7 @@ public class CineTrackApp extends JFrame {
         form.add(new JLabel("Nota")); form.add(nota);
         form.add(new JLabel("Comentário")); form.add(comentario);
         form.add(registrar);
-        return baseAba("Avaliações", "Esta consulta usa JOIN para mostrar usuário, filme e nota em uma só tabela", form, tabelaAvaliacoes);
+        return baseAba("Avaliações", "Esta consulta usa JOIN para mostrar usuário, filme e nota em uma só tabela", form, tabelaAvaliacoes, "avaliacoes", buscaAvaliacoes);
     }
 
     private static JPanel linha(String rotulo, JTextField campo, JButton botao) {
@@ -177,40 +211,148 @@ public class CineTrackApp extends JFrame {
             @Override public boolean isCellEditable(int linha, int coluna) { return false; }
         });
         tabela.setRowHeight(27);
+        tabela.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         tabela.setAutoCreateRowSorter(true);
         tabela.setFillsViewportHeight(true);
         return tabela;
     }
 
-    private void inserir(String sql, Object... valores) {
-        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
-            for (int i = 0; i < valores.length; i++) stmt.setObject(i + 1, valores[i]);
-            stmt.executeUpdate();
+
+    // Uma operacao é uma chamada ao repositório que pode gerar erro SQL.
+    @FunctionalInterface
+    private interface Operacao {
+        int executar() throws SQLException;
+    }
+
+    private void inserir(Operacao operacao) {
+        try {
+            operacao.executar();
             atualizarTudo();
             JOptionPane.showMessageDialog(this, "Cadastro realizado com sucesso!");
         } catch (SQLException e) { erro(e); }
     }
 
-    private void preencherTabela(JTable tabela, String sql) throws SQLException {
+    private void editarSelecionado(JTable tabela, String tabelaBanco) {
+        int linha = tabela.getSelectedRow();
+        if (linha < 0) {
+            aviso("Selecione uma linha na tabela antes de editar.");
+            return;
+        }
+        int indice = tabela.convertRowIndexToModel(linha);
         DefaultTableModel modelo = (DefaultTableModel) tabela.getModel();
-        modelo.setRowCount(0);
-        try (Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery(sql)) {
-            ResultSetMetaData md = rs.getMetaData();
-            while (rs.next()) {
-                Object[] linha = new Object[md.getColumnCount()];
-                for (int i = 0; i < linha.length; i++) linha[i] = rs.getObject(i + 1);
-                modelo.addRow(linha);
+        int id = ((Number) modelo.getValueAt(indice, 0)).intValue();
+
+        try {
+            switch (tabelaBanco) {
+                case "generos":
+                case "usuarios": {
+                    JTextField nome = new JTextField(String.valueOf(modelo.getValueAt(indice, 1)), 23);
+                    if (!confirmarEdicao("Editar " + (tabelaBanco.equals("generos") ? "gênero" : "usuário"),
+                            "Nome", nome)) return;
+                    if (nome.getText().trim().isEmpty()) { aviso("Informe o nome."); return; }
+                    executarEdicao(() -> repositorio.editarNome(tabelaBanco, id, nome.getText().trim()));
+                    break;
+                }
+                case "filmes": {
+                    Object[] dados = repositorio.obterFilme(id);
+                    if (dados == null) { aviso("Filme não encontrado."); return; }
+                    JTextField titulo = new JTextField((String) dados[0], 23);
+                    JSpinner ano = new JSpinner(new SpinnerNumberModel(((Number) dados[1]).intValue(), 1888, 2100, 1));
+                    JComboBox<Item> genero = new JComboBox<>();
+                    preencherCombo(genero, repositorio.opcoesGeneros());
+                    selecionarId(genero, ((Number) dados[2]).intValue());
+                    if (!confirmarEdicao("Editar filme", "Título", titulo, "Ano", ano, "Gênero", genero)) return;
+                    if (titulo.getText().trim().isEmpty()) { aviso("Informe o título."); return; }
+                    Item escolhido = (Item) genero.getSelectedItem();
+                    if (escolhido == null) { aviso("Cadastre um gênero antes."); return; }
+                    executarEdicao(() -> repositorio.editarFilme(id, titulo.getText().trim(),
+                            (Integer) ano.getValue(), escolhido.id));
+                    break;
+                }
+                case "avaliacoes": {
+                    Object[] dados = repositorio.obterAvaliacao(id);
+                    if (dados == null) { aviso("Avaliação não encontrada."); return; }
+                    JComboBox<Item> usuario = new JComboBox<>();
+                    JComboBox<Item> filme = new JComboBox<>();
+                    preencherCombo(usuario, repositorio.opcoesUsuarios());
+                    preencherCombo(filme, repositorio.opcoesFilmes());
+                    selecionarId(usuario, ((Number) dados[0]).intValue());
+                    selecionarId(filme, ((Number) dados[1]).intValue());
+                    JSpinner nota = new JSpinner(new SpinnerNumberModel(((Number) dados[2]).doubleValue(), 0.0, 10.0, 0.5));
+                    JTextField comentario = new JTextField(dados[3] == null ? "" : (String) dados[3], 23);
+                    if (!confirmarEdicao("Editar avaliação", "Usuário", usuario,
+                            "Filme", filme, "Nota", nota, "Comentário", comentario)) return;
+                    Item u = (Item) usuario.getSelectedItem();
+                    Item f = (Item) filme.getSelectedItem();
+                    if (u == null || f == null) { aviso("Selecione um usuário e um filme."); return; }
+                    executarEdicao(() -> repositorio.editarAvaliacao(id, u.id, f.id,
+                            (Double) nota.getValue(), comentario.getText().trim()));
+                    break;
+                }
+                default: aviso("Não foi possível editar esse registro.");
             }
+        } catch (SQLException e) { erro(e); }
+    }
+
+    private void selecionarId(JComboBox<Item> combo, int id) {
+        for (int i = 0; i < combo.getItemCount(); i++) {
+            if (combo.getItemAt(i).id == id) { combo.setSelectedIndex(i); return; }
         }
     }
 
-    private void preencherCombo(JComboBox<Item> combo, String sql) throws SQLException {
+    private boolean confirmarEdicao(String titulo, Object... campos) {
+        JPanel painel = new JPanel(new GridLayout(0, 2, 8, 8));
+        for (int i = 0; i < campos.length; i += 2) {
+            painel.add(new JLabel((String) campos[i]));
+            painel.add((Component) campos[i + 1]);
+        }
+        return JOptionPane.showConfirmDialog(this, painel, titulo,
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION;
+    }
+
+    private void executarEdicao(Operacao operacao) throws SQLException {
+        int alterados = operacao.executar();
+        atualizarTudo();
+        if (alterados > 0) JOptionPane.showMessageDialog(this, "Registro atualizado com sucesso!");
+        else aviso("Nenhum registro foi alterado. Verifique se os dados já estavam iguais.");
+    }
+
+    private void excluirSelecionado(JTable tabela, String tabelaBanco) {
+        int linha = tabela.getSelectedRow();
+        if (linha < 0) { aviso("Selecione uma linha na tabela antes de excluir."); return; }
+        int indice = tabela.convertRowIndexToModel(linha);
+        DefaultTableModel modelo = (DefaultTableModel) tabela.getModel();
+        int id = ((Number) modelo.getValueAt(indice, 0)).intValue();
+        String descricao = String.valueOf(modelo.getValueAt(indice, 1));
+
+        int confirmacao = JOptionPane.showConfirmDialog(this,
+                "Deseja excluir \"" + descricao + "\" (ID " + id + ")?\nEssa ação não pode ser desfeita.",
+                "Confirmar exclusão", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+        if (confirmacao != JOptionPane.YES_OPTION) return;
+        try {
+            int removidos = repositorio.excluir(tabelaBanco, id);
+            atualizarTudo();
+            if (removidos == 1) JOptionPane.showMessageDialog(this, "Registro excluído com sucesso!");
+            else aviso("Esse registro já não existe no banco de dados.");
+        } catch (SQLException e) {
+            if (e.getErrorCode() == 1451 || "23000".equals(e.getSQLState())) {
+                aviso("Não foi possível excluir: existem registros vinculados a este item.\n" +
+                      "Remova primeiro as avaliações ou os filmes que dependem dele.");
+            } else erro(e);
+        }
+    }
+
+    private void preencherTabela(JTable tabela, java.util.List<Object[]> linhas) {
+        DefaultTableModel modelo = (DefaultTableModel) tabela.getModel();
+        modelo.setRowCount(0);
+        for (Object[] linha : linhas) modelo.addRow(linha);
+    }
+
+    private void preencherCombo(JComboBox<Item> combo, java.util.List<Item> itens) {
         Item anterior = (Item) combo.getSelectedItem();
         int idAnterior = anterior == null ? -1 : anterior.id;
         combo.removeAllItems();
-        try (Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery(sql)) {
-            while (rs.next()) combo.addItem(new Item(rs.getInt(1), rs.getString(2)));
-        }
+        for (Item item : itens) combo.addItem(item);
         for (int i = 0; i < combo.getItemCount(); i++) {
             if (combo.getItemAt(i).id == idAnterior) { combo.setSelectedIndex(i); break; }
         }
@@ -218,20 +360,13 @@ public class CineTrackApp extends JFrame {
 
     private void atualizarTudo() {
         try {
-            preencherTabela(tabelaGeneros, "SELECT id_genero, nome FROM generos ORDER BY id_genero DESC");
-            preencherTabela(tabelaUsuarios, "SELECT id_usuario, nome FROM usuarios ORDER BY id_usuario DESC");
-            preencherTabela(tabelaFilmes,
-                    "SELECT f.id_filme, f.titulo, f.ano, g.nome " +
-                    "FROM filmes f JOIN generos g ON f.id_genero = g.id_genero ORDER BY f.id_filme DESC");
-            preencherTabela(tabelaAvaliacoes,
-                    "SELECT u.nome, f.titulo, a.nota, a.comentario " +
-                    "FROM avaliacoes a " +
-                    "JOIN usuarios u ON a.id_usuario = u.id_usuario " +
-                    "JOIN filmes f ON a.id_filme = f.id_filme " +
-                    "ORDER BY a.id_avaliacao DESC");
-            preencherCombo(comboGeneros, "SELECT id_genero, nome FROM generos ORDER BY nome");
-            preencherCombo(comboUsuarios, "SELECT id_usuario, nome FROM usuarios ORDER BY nome");
-            preencherCombo(comboFilmes, "SELECT id_filme, titulo FROM filmes ORDER BY titulo");
+            preencherTabela(tabelaGeneros, repositorio.listarGeneros(buscaGeneros.getText().trim()));
+            preencherTabela(tabelaUsuarios, repositorio.listarUsuarios(buscaUsuarios.getText().trim()));
+            preencherTabela(tabelaFilmes, repositorio.listarFilmes(buscaFilmes.getText().trim()));
+            preencherTabela(tabelaAvaliacoes, repositorio.listarAvaliacoes(buscaAvaliacoes.getText().trim()));
+            preencherCombo(comboGeneros, repositorio.opcoesGeneros());
+            preencherCombo(comboUsuarios, repositorio.opcoesUsuarios());
+            preencherCombo(comboFilmes, repositorio.opcoesFilmes());
         } catch (SQLException e) { erro(e); }
     }
 
@@ -242,31 +377,5 @@ public class CineTrackApp extends JFrame {
     private void erro(SQLException e) {
         JOptionPane.showMessageDialog(this, "Erro no banco de dados:\n" + e.getMessage(),
                 "Erro MySQL", JOptionPane.ERROR_MESSAGE);
-    }
-
-    public static void main(String[] args) {
-        SwingUtilities.invokeLater(() -> {
-            JTextField usuario = new JTextField("root");
-            JPasswordField senha = new JPasswordField();
-            JPanel painel = new JPanel(new GridLayout(0, 1, 5, 5));
-            painel.add(new JLabel("Usuário do MySQL (servidor local):"));
-            painel.add(usuario);
-            painel.add(new JLabel("Senha do MySQL:"));
-            painel.add(senha);
-            int resposta = JOptionPane.showConfirmDialog(null, painel,
-                    "Conectar ao banco CineTrack", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-            if (resposta != JOptionPane.OK_OPTION) return;
-            String url = "jdbc:mysql://localhost:3306/cinetrack?useSSL=false&allowPublicKeyRetrieval=true";
-            try {
-                Connection conexao = DriverManager.getConnection(url, usuario.getText().trim(),
-                        new String(senha.getPassword()));
-                new CineTrackApp(conexao).setVisible(true);
-            } catch (SQLException e) {
-                JOptionPane.showMessageDialog(null,
-                    "Não foi possível conectar ao MySQL. Verifique se o servidor está ligado, " +
-                    "se o banco cinetrack existe e se a senha está correta.\n\nDetalhe: " + e.getMessage(),
-                    "Falha de conexão", JOptionPane.ERROR_MESSAGE);
-            }
-        });
     }
 }
