@@ -1,0 +1,9 @@
+target/
+*.class
+.idea/
+.vscode/
+nbproject/private/
+*.iml
+.DS_Store
+*.log
+.env
